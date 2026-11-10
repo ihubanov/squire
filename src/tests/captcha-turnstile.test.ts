@@ -129,6 +129,28 @@ const NEVER = `<div id='host' style='width:300px;height:80px'></div>
  })();
 </script>`;
 
+/**
+ * The token lands just after the last poll has given up: the tail read has to
+ * capture it instead of declaring a false not-solved.
+ */
+const DELAYED = `<div id='host' style='width:300px;height:80px'></div>
+<script>
+ (function () {
+  const root = document.getElementById('host').attachShadow({ mode: 'open' });
+  const box = document.createElement('button');
+  box.setAttribute('role', 'checkbox');
+  box.style.cssText = 'position:absolute;left:20px;top:20px;width:40px;height:40px';
+  box.textContent = 'x';
+  root.appendChild(box);
+  box.addEventListener('click', () => {
+    parent.__pressed = (parent.__pressed || 0) + 1;
+    setTimeout(() => {
+      parent.document.querySelector('[name=cf-turnstile-response]').value = '${TOKEN}';
+    }, 1300);
+  });
+ })();
+</script>`;
+
 /** The widget reports the domain-mismatch code instead of a token. */
 const DOMAIN = `<div id='host' style='width:300px;height:80px'></div>
 <script>
@@ -318,6 +340,19 @@ describe('playwright_captcha_turnstile', () => {
     expect(elapsed).toBeLessThan(55_000);
     expect(await page.evaluate(() => (window as any).__pressed)).toBe(5);
   }, 60_000);
+
+  test('a token landing after the last poll is captured in the tail', async () => {
+    await load(widget({ frame: DELAYED }));
+    const res = await execs.playwright_captcha_turnstile({
+      tokenTtlMs: 1_000,
+      maxAttempts: 1,
+      maxMs: 5_000,
+    });
+    const text = res.content[0].text as string;
+    expect(text).toMatch(/^Captcha turnstile: solved/);
+    expect(text).toContain('token captured in the closing tail');
+    expect(await page.evaluate(() => (window as any).__pressed)).toBe(1);
+  }, 20_000);
 
   test('110200 aborts on the first attempt', async () => {
     await load(widget({ frame: DOMAIN }));

@@ -667,6 +667,14 @@ export default function captchaTurnstile(server: FastMCP): void {
               await sleep(200);
             }
           }
+          if (!error) {
+            const state = await readState(frame).catch(() => undefined);
+            if (state?.token) {
+              token = state.token;
+            } else {
+              error = state ? classifyError(state.text) : undefined;
+            }
+          }
           if (token) {
             // Same grace: the field can be written before the widget's own
             // callback; the finalize guard stops a duplicate if it lands.
@@ -679,10 +687,6 @@ export default function captchaTurnstile(server: FastMCP): void {
               `attempt ${attempt}: token ${token.length} chars — callback ${callback}${result.wrote ? ', field written' : ''}`
             );
             break;
-          }
-          if (!error) {
-            const state = await readState(frame).catch(() => undefined);
-            error = state ? classifyError(state.text) : undefined;
           }
           if (!error) {
             error = { code: 'token_absent', action: 'retry' };
@@ -710,6 +714,27 @@ export default function captchaTurnstile(server: FastMCP): void {
             await reset();
             await sleep(400 + Math.random() * 800);
           }
+        }
+
+        // One last look before declaring a miss: a token can land in the
+        // moment between the last poll and the loop bail-out. The wait is
+        // bounded (and zero once the cap has passed) so the tail cannot
+        // become a second attempt.
+        if (!token && frame) {
+          await sleep(Math.max(0, Math.min(400, deadline - Date.now())));
+          const late = await readState(frame).catch(() => undefined);
+          if (late?.token) {
+            token = late.token;
+            const result = await finalize(token);
+            callback = result.callback;
+            log.push(
+              `token captured in the closing tail — callback ${callback}${result.wrote ? ', field written' : ''}`
+            );
+          }
+        }
+        const overdue = Date.now() - deadline;
+        if (overdue > 0) {
+          log.push(`returned ${overdue}ms after the ${maxMs}ms cap`);
         }
 
         if (!token) {
