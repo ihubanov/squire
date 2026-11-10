@@ -19,8 +19,8 @@
  * `<div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div>`
  * with `https://challenges.cloudflare.com/turnstile/v0/api.js`, open it, and
  * call this tool until the gate opens. Test sitekeys: `1x…AA` always passes
- * (visible), `2x…AB` always passes (invisible), `2x…BB` always fails (visible),
- * `3x…FF` forces interaction. A passing `3x` proves the press path; a live
+ * (visible), `2x…AB` always fails, `2x…BB` always fails (visible), `3x…FF`
+ * forces interaction. A passing `3x` proves the press path; a live
  * site still needs a warmed profile because Cloudflare scores headless traffic
  * worse.
  */
@@ -36,10 +36,16 @@ import { cueText } from '../../watch.js';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Cloudflare's documented test sitekeys, for the harness and manual runs. */
+/**
+ * Cloudflare's test sitekeys, for the harness and manual runs.
+ *
+ * `2x…AB` is the always-FAIL key (live-verified 2026-11-10, three runs, no
+ * token); Cloudflare's own docs have described it as an invisible pass key.
+ * `1x…AA` is the visible silent auto-pass and `3x…FF` forces the click path.
+ */
 export const TURNSTILE_TEST_KEYS = {
   alwaysPassVisible: '1x00000000000000000000AA',
-  alwaysPassInvisible: '2x00000000000000000000AB',
+  alwaysFails: '2x00000000000000000000AB',
   alwaysFailsVisible: '2x00000000000000000000BB',
   forcesInteraction: '3x00000000000000000000FF',
 } as const;
@@ -105,7 +111,7 @@ export default function captchaTurnstile(server: FastMCP): void {
       .string()
       .optional()
       .describe(
-        'Expected data-sitekey, checked when one is present so a wrong widget is reported instead of pressed. The documented test keys are 1x00000000000000000000AA (always passes, visible), 2x00000000000000000000AB (always passes, invisible), 2x00000000000000000000BB (always fails, visible) and 3x00000000000000000000FF (forces interaction).'
+        'Expected data-sitekey, checked when one is present so a wrong widget is reported instead of pressed. The test keys are 1x00000000000000000000AA (always passes, visible), 2x00000000000000000000AB (always fails; live-verified despite older docs calling it an invisible pass), 2x00000000000000000000BB (always fails, visible) and 3x00000000000000000000FF (forces interaction).'
       ),
     maxAttempts: z
       .number()
@@ -254,8 +260,13 @@ export default function captchaTurnstile(server: FastMCP): void {
       /**
        * Finds and presses the checkbox, piercing open shadow roots breadth
        * first. Coordinates are frame-relative, so the frame element's viewport
-       * offset is added for the real mouse. A widget whose checkbox is not
-       * exposed is a typed failure, not a hang.
+       * offset is added for the real mouse.
+       *
+       * Production Turnstile puts the checkbox behind a CLOSED shadow root, so
+       * walking `shadowRoot` finds nothing there. The verified fallback is the
+       * checkbox's fixed offset in the widget frame: the control paints at
+       * roughly (25,25), and a real click there passes. Only a frame with no
+       * box at all is an error.
        */
       const pressCheckbox = async (widgetFrame: Frame): Promise<void> => {
         const hit = (await widgetFrame.evaluate((candidates) => {
@@ -303,9 +314,6 @@ export default function captchaTurnstile(server: FastMCP): void {
           y: number;
           label: string;
         } | null;
-        if (!hit) {
-          throw new Error('turnstile_widget_detected_but_checkbox_not_exposed');
-        }
         let offsetX = 0;
         let offsetY = 0;
         const element = await widgetFrame.frameElement().catch(() => null);
@@ -316,10 +324,22 @@ export default function captchaTurnstile(server: FastMCP): void {
           offsetX = box.x;
           offsetY = box.y;
         }
-        const x = offsetX + hit.x;
-        const y = offsetY + hit.y;
+        if (!hit && !box) {
+          throw new Error('turnstile_widget_detected_but_frame_has_no_box');
+        }
+        // Closed shadow root: the checkbox is not queryable, so press the
+        // proven fixed offset instead of giving up.
+        const localX = hit ? hit.x : 25;
+        const localY = hit ? hit.y : 25;
+        if (!hit) {
+          log.push(
+            `attempt ${attempts}: checkbox not exposed (closed shadow) — pressing the frame offset fallback`
+          );
+        }
+        const x = offsetX + localX;
+        const y = offsetY + localY;
         log.push(
-          `attempt ${attempts}: pressing checkbox${hit.label ? ` "${hit.label}"` : ''} at ${Math.round(x)},${Math.round(y)}`
+          `attempt ${attempts}: pressing checkbox${hit?.label ? ` "${hit.label}"` : ''} at ${Math.round(x)},${Math.round(y)}`
         );
         await cueText(page, 'press the Turnstile checkbox', 'click', {
           x,
@@ -592,14 +612,30 @@ export default function captchaTurnstile(server: FastMCP): void {
             break;
           }
 
+          // A managed widget can pass silently before any press. Check the
+          // response field first, so the 1x-style auto-pass is observed rather
+          // than raced by a click.
+          const pre = await readState(frame).catch(() => undefined);
+          if (pre?.token) {
+            token = pre.token;
+            // Let the widget's own callback land before ours, so a callback
+            // it fires itself is not duplicated by the fallback invocation.
+            await sleep(Math.min(250, deadline - Date.now()));
+            const settled = await readState(frame).catch(() => undefined);
+            token = settled?.token || token;
+            const result = await finalize(token);
+            callback = result.callback;
+            log.push(
+              `attempt ${attempt}: token already present before the press — callback ${callback}${result.wrote ? ', field written' : ''}`
+            );
+            break;
+          }
+
           try {
             await pressCheckbox(frame);
           } catch (err: any) {
             failure = String(err?.message ?? err).replace(/^Error: /, '');
             log.push(`attempt ${attempt}: ${failure}`);
-            if (failure.includes('checkbox_not_exposed')) {
-              break;
-            }
             await sleep(400 + Math.random() * 400);
             continue;
           }
@@ -626,6 +662,11 @@ export default function captchaTurnstile(server: FastMCP): void {
             }
           }
           if (token) {
+            // Same grace: the field can be written before the widget's own
+            // callback; the finalize guard stops a duplicate if it lands.
+            await sleep(Math.min(250, deadline - Date.now()));
+            const settled = await readState(frame).catch(() => undefined);
+            token = settled?.token || token;
             const result = await finalize(token);
             callback = result.callback;
             log.push(

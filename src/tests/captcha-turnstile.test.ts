@@ -133,6 +133,28 @@ const DOMAIN = `<div id='host' style='width:300px;height:80px'></div>
  })();
 </script>`;
 
+/**
+ * Production shape: the checkbox lives in a CLOSED shadow root, invisible to
+ * `element.shadowRoot`. The widget paints it at its fixed offset, so only the
+ * coordinate fallback can press it. No candidate is queryable from outside.
+ */
+const CLOSED = `<div id='host' style='position:relative;width:300px;height:80px'></div>
+<script>
+ (function () {
+  const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+  const box = document.createElement('button');
+  box.setAttribute('role', 'checkbox');
+  // Covers the proven (25,25) fallback point.
+  box.style.cssText = 'position:absolute;left:5px;top:5px;width:50px;height:50px';
+  box.textContent = 'x';
+  root.appendChild(box);
+  box.addEventListener('click', () => {
+    parent.__pressed = (parent.__pressed || 0) + 1;
+    parent.document.querySelector('[name=cf-turnstile-response]').value = '${TOKEN}';
+  });
+ })();
+</script>`;
+
 let browser: Browser;
 let driver: InstanceType<typeof PlaywrightDriver>;
 let page: Page;
@@ -186,6 +208,37 @@ describe('playwright_captcha_turnstile', () => {
       )
     ).toBe(TOKEN);
     expect(text).toContain('"status":"solved"');
+  }, 20_000);
+
+  test('the closed-shadow production shape falls back to the coordinate press', async () => {
+    await load(widget({ frame: CLOSED }));
+    const res = await execs.playwright_captcha_turnstile({
+      tokenTtlMs: 1_000,
+      maxAttempts: 1,
+    });
+    const text = res.content[0].text as string;
+    expect(text).toMatch(/^Captcha turnstile: solved \(1 attempt/);
+    expect(text).toContain('closed shadow');
+    expect(await page.evaluate(() => (window as any).__pressed)).toBe(1);
+  }, 20_000);
+
+  test('a token already in the field passes without any press', async () => {
+    await load(widget());
+    await page.evaluate((token) => {
+      (
+        document.querySelector(
+          '[name=cf-turnstile-response]'
+        ) as HTMLInputElement
+      ).value = token;
+    }, TOKEN);
+    const res = await execs.playwright_captcha_turnstile({
+      tokenTtlMs: 1_000,
+      maxAttempts: 1,
+    });
+    const text = res.content[0].text as string;
+    expect(text).toMatch(/^Captcha turnstile: solved/);
+    expect(text).toContain('token already present before the press');
+    expect((await page.evaluate(() => (window as any).__pressed)) ?? 0).toBe(0);
   }, 20_000);
 
   test('writes the token before invoking the callback it had to fire', async () => {
