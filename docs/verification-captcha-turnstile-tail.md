@@ -35,8 +35,12 @@ attempt`) precedes it.
 - `npm test` → 24/24 suites, 225/225 tests, exit 0.
 - `npx eslint` on both changed files → exit 0; `npx prettier --check` → clean.
 - Presenter flake: `src/tests/presenter.test.ts` is untouched by the whole
-  series (last change a42dd0c). It failed once in a full-suite run on the merge
-  commit, passed on rerun, and passed 3/3 solo here. Pre-existing flake.
+  series (last change a42dd0c) and a detached worktree at base `5f0b130`
+  failed it on run 1 of 4 (`presenter › guided: Back goes back in the browser
+  after a step that navigated`, `locator.waitFor` timeout), passing runs 2–4.
+  It also failed once in a full-suite run on the merge commit, passed 3/3 solo
+  on this tree, and the suite passed here. Pre-existing timing flake, unrelated
+  to captcha.
 
 ## 3. Live, defaults
 
