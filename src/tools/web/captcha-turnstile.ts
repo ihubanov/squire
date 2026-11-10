@@ -129,14 +129,16 @@ export default function captchaTurnstile(server: FastMCP): void {
       .max(30_000)
       .optional()
       .describe(
-        'How long a press may take to produce a non-empty cf-turnstile-response token (default 15000). Expiry is a retry, not a pass.'
+        'How long a press may take to produce a non-empty cf-turnstile-response token (default 6000). Expiry is a retry, not a pass; the default keeps all five attempts inside a 60 s client request budget.'
       ),
     maxMs: z
       .number()
       .int()
       .min(5_000)
       .optional()
-      .describe('Wall-clock cap for the whole call (default 90000).'),
+      .describe(
+        'Wall-clock cap for the whole call (default 45000, leaving headroom under a 60 s request timeout for the tool to return its own verdict).'
+      ),
     submit: z
       .string()
       .optional()
@@ -154,7 +156,7 @@ export default function captchaTurnstile(server: FastMCP): void {
   server.addTool({
     name: 'playwright_captcha_turnstile',
     description:
-      'Solve a Cloudflare Turnstile widget or a Cloudflare WAF interstitial. Discriminates the embedded widget (.cf-turnstile/[data-sitekey], challenge iframe, #challenge-stage) from an interstitial (#challenge-form, /cdn-cgi/challenge-platform/, no widget); widget mode presses the checkbox inside the widget frame\'s shadow root after a short silent managed-pass wait, interstitial mode waits for the challenge iframe and reloads the challenge traffic within a wall-clock cap. Writes the token into cf-turnstile-response (or data-response-field-name) before invoking the page callback, never double-invokes a callback that already fired, maps 110200/600010/timeout-or-duplicate/chl-missing/internal and 300x/600x to abort, retry or reload, caps retries at 5 and the call at 90s by default. Manual, deterministic gate: embed <div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div> with https://challenges.cloudflare.com/turnstile/v0/api.js and call until the gate opens (1x00000000000000000000AA always passes; 3x00000000000000000000FF forces the click path).',
+      'Solve a Cloudflare Turnstile widget or a Cloudflare WAF interstitial. Discriminates the embedded widget (.cf-turnstile/[data-sitekey], challenge iframe, #challenge-stage) from an interstitial (#challenge-form, /cdn-cgi/challenge-platform/, no widget); widget mode presses the checkbox inside the widget frame\'s shadow root after a short silent managed-pass wait, interstitial mode waits for the challenge iframe and reloads the challenge traffic within a wall-clock cap. Writes the token into cf-turnstile-response (or data-response-field-name) before invoking the page callback, never double-invokes a callback that already fired, maps 110200/600010/timeout-or-duplicate/chl-missing/internal and 300x/600x to abort, retry or reload, caps retries at 5 and the call at 45s by default so a failing key returns its own typed verdict inside a 60s request timeout. The host callback can be invoked twice with the identical token when the page captured its reference before the widget shim was installed; the field is never left empty or clobbered, so only a non-idempotent callback needs to care. Manual, deterministic gate: embed <div class="cf-turnstile" data-sitekey="3x00000000000000000000FF"></div> with https://challenges.cloudflare.com/turnstile/v0/api.js and call until the gate opens (1x00000000000000000000AA always passes; 3x00000000000000000000FF forces the click path).',
     parameters: schema,
     annotations: { readOnlyHint: false, openWorldHint: false },
     execute: async (args: z.infer<typeof schema>): Promise<ContentResult> => {
@@ -168,8 +170,10 @@ export default function captchaTurnstile(server: FastMCP): void {
       await assertNotUserFocused(driver.page, 'drive a captcha in');
 
       const maxAttempts = args.maxAttempts ?? 5;
-      const tokenTtl = args.tokenTtlMs ?? 15_000;
-      const maxMs = args.maxMs ?? 90_000;
+      const tokenTtl = args.tokenTtlMs ?? 6_000;
+      const maxMs = args.maxMs ?? 45_000;
+      // Do not start an attempt unless there is room to report its outcome.
+      const reportReserve = 3_000;
       const page = driver.page;
       const main = page.mainFrame();
       const log: string[] = [];
@@ -598,9 +602,11 @@ export default function captchaTurnstile(server: FastMCP): void {
         let token = '';
         let callback = 'none';
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-          if (Date.now() > deadline) {
+          if (Date.now() > deadline - reportReserve) {
             failure = 'timeout';
-            log.push('wall-clock cap hit');
+            log.push(
+              'wall-clock cap reached — reporting instead of starting another attempt'
+            );
             break;
           }
           attempts = attempt;

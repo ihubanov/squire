@@ -113,6 +113,22 @@ const LATE = `<div id='host' style='width:300px;height:80px'></div>
  })();
 </script>`;
 
+/** Every press is recorded but no token ever appears (an always-fail key). */
+const NEVER = `<div id='host' style='width:300px;height:80px'></div>
+<script>
+ (function () {
+  const root = document.getElementById('host').attachShadow({ mode: 'open' });
+  const box = document.createElement('button');
+  box.setAttribute('role', 'checkbox');
+  box.style.cssText = 'position:absolute;left:20px;top:20px;width:40px;height:40px';
+  box.textContent = 'x';
+  root.appendChild(box);
+  box.addEventListener('click', () => {
+    parent.__pressed = (parent.__pressed || 0) + 1;
+  });
+ })();
+</script>`;
+
 /** The widget reports the domain-mismatch code instead of a token. */
 const DOMAIN = `<div id='host' style='width:300px;height:80px'></div>
 <script>
@@ -288,6 +304,20 @@ describe('playwright_captcha_turnstile', () => {
     expect(text).toMatch(/^Captcha turnstile: solved \(2 attempts/);
     expect(await page.evaluate(() => (window as any).__pressed)).toBe(2);
   }, 20_000);
+
+  test('a fail key returns its own verdict under defaults, not a timeout', async () => {
+    await load(widget({ frame: NEVER }));
+    const started = Date.now();
+    const res = await execs.playwright_captcha_turnstile({});
+    const elapsed = Date.now() - started;
+    const text = res.content[0].text as string;
+    // Its own report, not the client's 60 s request timeout.
+    expect(text).toMatch(
+      /^Captcha turnstile: not solved \(5 attempts\) — token_absent/
+    );
+    expect(elapsed).toBeLessThan(55_000);
+    expect(await page.evaluate(() => (window as any).__pressed)).toBe(5);
+  }, 60_000);
 
   test('110200 aborts on the first attempt', async () => {
     await load(widget({ frame: DOMAIN }));
