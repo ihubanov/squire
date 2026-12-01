@@ -295,10 +295,7 @@ export function liveSessionIds(
     if (!stat) {
       continue;
     }
-    if (
-      record.procStart !== undefined &&
-      stat.startTime !== record.procStart
-    ) {
+    if (record.procStart !== undefined && stat.startTime !== record.procStart) {
       continue;
     }
     live.add(record.sessionId);
