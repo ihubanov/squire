@@ -20,6 +20,16 @@ const onTransportError = installStdioGuards({
   onClientGone: () => process.kill(process.pid, 'SIGTERM'),
 });
 
+// stdin EOF/close means the stdio client is gone. Arm this before the heavy
+// server module is imported: if the client dies during startup, 'end' will
+// never fire again and the write guard alone could miss an already-dead pipe.
+if (!useHttpStream) {
+  const onClientGone = () => process.kill(process.pid, 'SIGTERM');
+  process.stdin.on('end', onClientGone);
+  process.stdin.on('close', onClientGone);
+  process.stdin.on('error', onClientGone);
+}
+
 // Playwright and the CDP relay throw from inside event handlers when a
 // browser sends something the bundled Playwright build does not expect (e.g.
 // Chrome 155 attaching a `shared_worker` target with no browserContextId —
@@ -77,15 +87,10 @@ async function startServer(): Promise<void> {
       );
       log.info('Waiting for client connections...');
     } else {
-      // The client is gone when stdin ends, closes, or errors. Exit (through
-      // the SIGTERM cleanup) instead of lingering and holding browser
-      // connections. Armed before start() so the first broken transport write
-      // cannot race it — a lost race is how the orphaned server survived.
-      const onClientGone = () => process.kill(process.pid, 'SIGTERM');
-      process.stdin.on('end', onClientGone);
-      process.stdin.on('close', onClientGone);
-      process.stdin.on('error', onClientGone);
-
+      // The stdio client's end/close/error listeners were armed at module top,
+      // before this module was even imported, so a client that dies during
+      // startup cannot leave us behind.
+      //
       // Start with stdio transport
       server.start({
         transportType: 'stdio',

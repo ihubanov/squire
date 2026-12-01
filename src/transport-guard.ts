@@ -15,6 +15,8 @@
 
 export const TRANSPORT_ERROR_CODES = new Set([
   'EPIPE',
+  'ECONNRESET',
+  'EBADF',
   'ERR_STREAM_DESTROYED',
   'ERR_STREAM_WRITE_AFTER_END',
 ]);
