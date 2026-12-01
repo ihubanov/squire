@@ -475,7 +475,8 @@ export function listReapableServers(options: ReaperOptions = {}): ReapPlan {
     let orphan = false;
     if (launchedBy.length > 0 && isReparented(server, procRoot)) {
       live ??= liveSessionIds(procRoot, sessionsDir);
-      if (launchedBy.every((id) => !live.has(id))) {
+      const liveSet = live;
+      if (launchedBy.every((id) => !liveSet.has(id))) {
         orphan = true;
         plan.orphans.push({ pid: server.pid, version, sessionIds: launchedBy });
       }
