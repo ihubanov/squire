@@ -59,6 +59,7 @@ interface ProcSpec {
   startTime?: number;
   argv: string[];
   cgroup?: string;
+  environ?: Record<string, string>;
 }
 
 function writeProc(root: string, pid: number, spec: ProcSpec): void {
@@ -72,16 +73,39 @@ function writeProc(root: string, pid: number, spec: ProcSpec): void {
   writeFileSync(join(dir, 'stat'), `${pid} (node) ${fields.join(' ')}\n`);
   writeFileSync(join(dir, 'cmdline'), spec.argv.join('\0') + '\0');
   writeFileSync(join(dir, 'cgroup'), spec.cgroup ?? USER_CGROUP);
+  if (spec.environ) {
+    const raw = Object.entries(spec.environ)
+      .map(([key, value]) => `${key}=${value}`)
+      .join('\0');
+    writeFileSync(join(dir, 'environ'), `${raw}\0`);
+  }
 }
 
 /** A live claude process: a server under it belongs to a live session. */
-function writeClaude(root: string, pid: number): void {
+function writeClaude(
+  root: string,
+  pid: number,
+  sessionIds: string[] = []
+): void {
   writeProc(root, pid, {
     ppid: 1,
     pgid: pid,
     argv: ['/home/u/.local/bin/claude'],
+    environ:
+      sessionIds.length > 0
+        ? { CLAUDE_CODE_SESSION_ID: sessionIds[0] }
+        : undefined,
   });
 }
+
+/** An empty Claude session registry, so tests never read the real one. */
+function sessionsDir(root: string): string {
+  const dir = join(root, 'sessions');
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+const DEAD_SESSION = '0888c24a-25f4-4cfc-b58a-f01b52c3a57a';
 
 /** The next patch release after `version`, i.e. a newer orphan. */
 function nextVersion(version: string): string {
@@ -218,6 +242,83 @@ describe('listReapableServers', () => {
       'same client session'
     );
   });
+
+  test('a reparented server whose Claude session is gone is an orphan', () => {
+    const root = procRoot();
+    const script = makeInstall(root, CURRENT_VERSION);
+    writeProc(root, 300, {
+      ppid: 1,
+      pgid: 300,
+      argv: ['node', script],
+      environ: { CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: DEAD_SESSION },
+    });
+
+    const plan = listReapableServers({
+      procRoot: root,
+      sessionsDir: sessionsDir(root),
+      selfPid: 999,
+      selfPgid: 999,
+    });
+
+    // An orphan at the current version is exactly what the version-gated
+    // startup reaper cannot touch.
+    expect(plan.orphans).toEqual([
+      { pid: 300, version: CURRENT_VERSION, sessionIds: [DEAD_SESSION] },
+    ]);
+    expect(plan.candidates).toEqual([]);
+    expect(plan.skipped).toEqual([]);
+  });
+
+  test('a live Claude process with the session id protects the server', () => {
+    const root = procRoot();
+    const script = makeInstall(root, CURRENT_VERSION);
+    writeProc(root, 300, {
+      ppid: 1,
+      pgid: 300,
+      argv: ['node', script],
+      environ: { CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: DEAD_SESSION },
+    });
+    writeClaude(root, 400, [DEAD_SESSION]);
+
+    const plan = listReapableServers({
+      procRoot: root,
+      sessionsDir: sessionsDir(root),
+      selfPid: 999,
+      selfPgid: 999,
+    });
+
+    expect(plan.orphans).toEqual([]);
+    expect(plan.skipped.find((s) => s.pid === 300)?.reason).toBe(
+      'current version'
+    );
+  });
+
+  test('the Claude session registry can also prove a session is live', () => {
+    const root = procRoot();
+    const script = makeInstall(root, CURRENT_VERSION);
+    writeProc(root, 300, {
+      ppid: 1,
+      pgid: 300,
+      argv: ['node', script],
+      environ: { CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: DEAD_SESSION },
+    });
+    // No CLAUDE_CODE_SESSION_ID in the process: the registry maps the live
+    // pid to the session, which is what a `claude -c` root looks like.
+    writeClaude(root, 400);
+    writeFileSync(
+      join(sessionsDir(root), '400.json'),
+      JSON.stringify({ pid: 400, sessionId: DEAD_SESSION, procStart: 1 })
+    );
+
+    const plan = listReapableServers({
+      procRoot: root,
+      sessionsDir: sessionsDir(root),
+      selfPid: 999,
+      selfPgid: 999,
+    });
+
+    expect(plan.orphans).toEqual([]);
+  });
 });
 
 describe('reapAbandonedServers', () => {
@@ -282,6 +383,75 @@ describe('reapAbandonedServers', () => {
     expect(report.reaped).toEqual([]);
     expect(report.systemd.map((s) => s.pid)).toEqual([300]);
     expect(calls).toEqual([]);
+  });
+
+  test('only includeOrphans stops a dead-session orphan', async () => {
+    const root = procRoot();
+    const script = makeInstall(root, CURRENT_VERSION);
+    writeProc(root, 300, {
+      ppid: 1,
+      pgid: 300,
+      argv: ['node', script],
+      environ: { CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: DEAD_SESSION },
+    });
+    const registry = sessionsDir(root);
+    const { calls, signal } = recorder(root);
+    const base = {
+      procRoot: root,
+      sessionsDir: registry,
+      selfPid: 999,
+      selfPgid: 999,
+      quiet: true,
+      signal,
+    };
+
+    // The automatic startup path leaves a current-version orphan to the
+    // transport guard.
+    const automatic = await reapAbandonedServers(base);
+    expect(automatic.reaped).toEqual([]);
+    expect(calls).toEqual([]);
+
+    // doctor --fix may stop it: there is no owning client left to race.
+    const doctor = await reapAbandonedServers({
+      ...base,
+      includeOrphans: true,
+    });
+    expect(doctor.reaped).toEqual([
+      {
+        pid: 300,
+        version: CURRENT_VERSION,
+        signal: 'SIGTERM',
+        orphan: true,
+      },
+    ]);
+    expect(calls).toEqual([{ pid: 300, signal: 'SIGTERM' }]);
+  });
+
+  test('an older orphan is reaped once, not twice', async () => {
+    const root = procRoot();
+    const script = makeInstall(root, STALE);
+    writeProc(root, 300, {
+      ppid: 1,
+      pgid: 300,
+      argv: ['node', script],
+      environ: { CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS: DEAD_SESSION },
+    });
+    const registry = sessionsDir(root);
+    const { calls, signal } = recorder(root);
+
+    const report = await reapAbandonedServers({
+      procRoot: root,
+      sessionsDir: registry,
+      selfPid: 999,
+      selfPgid: 999,
+      quiet: true,
+      signal,
+      includeOrphans: true,
+    });
+
+    // It is both an orphan and a version candidate; it must be signalled once.
+    expect(calls).toEqual([{ pid: 300, signal: 'SIGTERM' }]);
+    expect(report.reaped).toHaveLength(1);
   });
 
   test('SQUIRE_NO_REAP=1 disables the reaper', async () => {

@@ -6,10 +6,10 @@
  * directory, because a server may belong to a live session that is still
  * working. `squire doctor --fix` is the explicit opt-in: it removes corrupt
  * npx cache entries (so the next launch can reinstall), reaps abandoned
- * older-version servers, and stops duplicate servers, keeping the oldest in
- * each client session. It never kills a server that a live session or a
- * systemd unit owns; systemd-owned backends are reported with the exact
- * `systemctl --user disable --now` command instead.
+ * older-version servers and dead-session orphans, and stops duplicate
+ * servers, keeping the oldest in each client session. It never kills a server
+ * that a live session or a systemd unit owns; systemd-owned backends are
+ * reported with the exact `systemctl --user disable --now` command instead.
  */
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -119,6 +119,18 @@ export async function runDoctor(
     }
   }
 
+  // Orphans are servers reparented to init/systemd whose launching Claude
+  // session no longer exists. Their client is gone, so nothing can be lost by
+  // stopping them; report them here and let --fix do it.
+  for (const orphan of reapPlan.orphans) {
+    const version = orphan.version ? `v${orphan.version}` : 'unknown version';
+    console.log(
+      `  ORPHAN: pid ${orphan.pid}  ${version}  launched by Claude ` +
+        `session ${orphan.sessionIds.join(', ')}, which is gone; ` +
+        '--fix stops it'
+    );
+  }
+
   for (const line of staleReaper.reportSystemdBackends(reapPlan.systemd)) {
     console.log(`  SYSTEMD: ${line}`);
   }
@@ -145,7 +157,7 @@ export async function runDoctor(
   }
 
   let killed: number[] = [];
-  let reaped: Array<{ pid: number; version: string }> = [];
+  let reaped: Array<{ pid: number; version: string | null }> = [];
   if (fix) {
     console.log('');
     // Keep the default age guard: a directory written seconds ago may be a
@@ -154,14 +166,19 @@ export async function runDoctor(
       console.log(`  FIXED: removed corrupt npx install ${dir}`);
     }
     // The reaper already logs its own lines at startup; here the doctor owns
-    // the report, so run it quiet and print the outcome.
-    const reapReport = await staleReaper.reapAbandonedServers({ quiet: true });
+    // the report, so run it quiet and print the outcome. `--fix` is the only
+    // path allowed to stop dead-session orphans at the current version.
+    const reapReport = await staleReaper.reapAbandonedServers({
+      quiet: true,
+      includeOrphans: true,
+    });
     reaped = reapReport.reaped;
     for (const server of reapReport.reaped) {
-      console.log(
-        `  FIXED: reaped abandoned stale server pid ${server.pid} ` +
-          `(v${server.version})`
-      );
+      const version = server.version ? `v${server.version}` : 'unknown version';
+      const what = server.orphan
+        ? 'dead-session orphan'
+        : 'abandoned stale server';
+      console.log(`  FIXED: stopped ${what} pid ${server.pid} (${version})`);
     }
     killed = terminateDuplicateServers(servers);
     for (const pid of killed) {
@@ -179,14 +196,21 @@ export async function runDoctor(
   ]);
   const survivors = servers.filter((server) => !removedSet.has(server.pid));
   const systemdPids = new Set(reapPlan.systemd.map((server) => server.pid));
+  const orphanPids = new Set(reapPlan.orphans.map((server) => server.pid));
+  const remainingOrphans = reapPlan.orphans.filter(
+    (server) => !removedSet.has(server.pid)
+  );
   const staleSurvivors = survivors.filter(
     (server) =>
-      !systemdPids.has(server.pid) && serverVersion(server) !== current
+      !systemdPids.has(server.pid) &&
+      !orphanPids.has(server.pid) &&
+      serverVersion(server) !== current
   );
   const brokenAfter = findBrokenSquireCaches({ minAgeMs: 0 });
   const duplicatesAfter = duplicateGroups(survivors).length;
   const problems =
     staleSurvivors.length +
+    remainingOrphans.length +
     brokenAfter.length +
     duplicatesAfter +
     reapPlan.systemd.length;
@@ -202,6 +226,16 @@ export async function runDoctor(
           `that session restarts; \`squire doctor --fix\` reaps abandoned ` +
           `stale servers but never kills one owned by a live session or a ` +
           `systemd unit.`
+      );
+    }
+    if (remainingOrphans.length > 0) {
+      const action = fix
+        ? 'They could not be stopped; check permissions.'
+        : 'Run `squire doctor --fix` to stop them.';
+      console.log(
+        `Result: ${remainingOrphans.length} orphaned Squire server(s) ` +
+          'outlived their Claude session, so no client can use them. ' +
+          action
       );
     }
     if (reapPlan.systemd.length > 0) {

@@ -21,10 +21,18 @@
  * A same-version orphan is deliberately left alone: transport-guard owns the
  * "client is gone" shutdown for those, and killing one could race that path.
  *
+ * The startup reaper is version-gated on purpose. `squire doctor` also detects
+ * a second, narrower class — an *orphan*: a reparented server whose
+ * CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS names a Claude session that no longer
+ * has a live process. There is no owning client to race, so `doctor --fix` is
+ * allowed to stop it at any version; the automatic startup path still leaves
+ * it to transport-guard.
+ *
  * Linux-only (it reads /proc); elsewhere every entry point is a no-op. Never
  * throws: housekeeping must not be able to block a server from starting.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import log from './logger.js';
 import {
@@ -40,6 +48,25 @@ export const SYSTEMD_DISABLE_COMMAND =
 
 /** A cgroup path that names one of the legacy appium/squire units. */
 const SYSTEMD_CGROUP = /(?:appium-mcp|squire)[^/]*\.service/;
+
+/**
+ * The environment Claude Code gives an MCP child: the session id(s) that
+ * launched it. It survives the client and is therefore the fingerprint of the
+ * session an orphan used to belong to.
+ */
+const LAUNCHED_BY_ENV = 'CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS';
+/** Present on a live `claude` process; used as a second liveness signal. */
+const SESSION_ID_ENV = 'CLAUDE_CODE_SESSION_ID';
+/** `claude --resume <id>` names the session id on the command line. */
+const SESSION_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface OrphanServer {
+  pid: number;
+  version: string | null;
+  /** Every session id that launched it; all must be gone to count as orphan. */
+  sessionIds: string[];
+}
 
 export interface SystemdServer {
   pid: number;
@@ -63,6 +90,8 @@ export interface ReapCandidate {
 export interface ReapPlan {
   /** Abandoned servers that may be signalled. */
   candidates: ReapCandidate[];
+  /** Reparented servers whose launching Claude session is dead. */
+  orphans: OrphanServer[];
   /** Systemd-owned servers that must never be signalled by us. */
   systemd: SystemdServer[];
   /** Everything else, with the reason it was left alone. */
@@ -72,6 +101,11 @@ export interface ReapPlan {
 export interface ReaperOptions {
   /** Fake /proc root for tests. */
   procRoot?: string;
+  /**
+   * Where Claude Code writes its `<pid>.json` session registry. Used to prove
+   * a launching session is live; tests point it at a fake directory.
+   */
+  sessionsDir?: string;
   /** Override this process's pid (tests). */
   selfPid?: number;
   /** Override this process's group id (tests). */
@@ -86,14 +120,22 @@ export interface ReapOptions extends ReaperOptions {
   now?: () => number;
   pollMs?: number;
   timeoutMs?: number;
+  /**
+   * Also stop dead-session orphans, at any version. Only `doctor --fix`
+   * opts in: the automatic startup path must not kill a server its transport
+   * guard may still be racing.
+   */
+  includeOrphans?: boolean;
   /** Suppress the module's own logging (doctor prints its own report). */
   quiet?: boolean;
 }
 
 export interface ReapedServer {
   pid: number;
-  version: string;
+  version: string | null;
   signal: 'SIGTERM' | 'SIGKILL' | 'gone';
+  /** Set when this was a dead-session orphan rather than an older version. */
+  orphan?: boolean;
 }
 
 export interface ReapReport {
@@ -139,6 +181,160 @@ function systemdUnit(cgroup: string): string | null {
     }
   }
   return null;
+}
+
+function defaultSessionsDir(): string {
+  return join(homedir(), '.claude', 'sessions');
+}
+
+function readEnviron(
+  pid: number,
+  procRoot: string
+): Record<string, string> | null {
+  try {
+    const raw = readFileSync(join(procRoot, String(pid), 'environ'), 'utf8');
+    const env: Record<string, string> = {};
+    for (const field of raw.split('\0')) {
+      const eq = field.indexOf('=');
+      if (eq > 0) {
+        env[field.slice(0, eq)] = field.slice(eq + 1);
+      }
+    }
+    return env;
+  } catch {
+    // Another user's environ (or a process that just exited) is unreadable;
+    // an absent value proves nothing.
+    return null;
+  }
+}
+
+/** Split the Claude Code session-id list (`a,b` or `a b`) into unique ids. */
+export function parseSessionIds(raw: string | undefined): string[] {
+  if (!raw) {
+    return [];
+  }
+  return [...new Set(raw.split(/[,\s]+/).filter(Boolean))];
+}
+
+/**
+ * True when the server has been reparented: pid 1, or a systemd process
+ * (`systemd --user` reaps orphans of a login session). An unreadable parent
+ * proves nothing, so it is not treated as reparented.
+ */
+function isReparented(proc: SquireProcess, procRoot: string): boolean {
+  if (proc.ppid <= 1) {
+    return true;
+  }
+  const argv = readCmdline(proc.ppid, procRoot);
+  if (!argv) {
+    return false;
+  }
+  const name = commandName(argv);
+  return name === 'systemd' || name === 'init' || name === '(sd-pam)';
+}
+
+interface SessionRecord {
+  pid: number;
+  sessionId: string;
+  /** `/proc/<pid>/stat` start time, so a recycled pid cannot count as live. */
+  procStart: number | undefined;
+}
+
+/**
+ * Claude Code's own `<pid>.json` registry, which maps a live session process
+ * to its session id. Reading it is best-effort: a different Claude version (or
+ * another user's home) simply yields no records.
+ */
+function readSessionRegistry(dir: string): SessionRecord[] {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const records: SessionRecord[] = [];
+  for (const name of entries) {
+    if (!name.endsWith('.json')) {
+      continue;
+    }
+    try {
+      const data = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      const pid = Number(data.pid);
+      const sessionId =
+        typeof data.sessionId === 'string' ? data.sessionId : null;
+      const procStart = Number(data.procStart);
+      if (!Number.isInteger(pid) || !sessionId) {
+        continue;
+      }
+      records.push({
+        pid,
+        sessionId,
+        procStart: Number.isFinite(procStart) ? procStart : undefined,
+      });
+    } catch {
+      // A half-written or unrelated file must not make us misclassify.
+    }
+  }
+  return records;
+}
+
+/**
+ * Every session id that still has an owning process. A session is live when
+ * its registry entry's pid is alive with the recorded start time, or when a
+ * `claude` process carries the id in its environment (`CLAUDE_CODE_SESSION_ID`
+ * or the launched-by list) or names it on the command line (`--resume <id>`).
+ */
+export function liveSessionIds(
+  procRoot: string,
+  sessionsDir: string
+): Set<string> {
+  const live = new Set<string>();
+
+  for (const record of readSessionRegistry(sessionsDir)) {
+    const stat = readProcStat(record.pid, procRoot);
+    if (!stat) {
+      continue;
+    }
+    if (
+      record.procStart !== undefined &&
+      stat.startTime !== record.procStart
+    ) {
+      continue;
+    }
+    live.add(record.sessionId);
+  }
+
+  let entries: string[];
+  try {
+    entries = readdirSync(procRoot);
+  } catch {
+    return live;
+  }
+  for (const name of entries) {
+    if (!/^\d+$/.test(name)) {
+      continue;
+    }
+    const pid = Number(name);
+    const argv = readCmdline(pid, procRoot);
+    if (!argv || commandName(argv) !== 'claude') {
+      continue;
+    }
+    const env = readEnviron(pid, procRoot);
+    if (env) {
+      for (const id of parseSessionIds(env[SESSION_ID_ENV])) {
+        live.add(id);
+      }
+      for (const id of parseSessionIds(env[LAUNCHED_BY_ENV])) {
+        live.add(id);
+      }
+    }
+    for (const arg of argv) {
+      if (SESSION_UUID.test(arg)) {
+        live.add(arg);
+      }
+    }
+  }
+  return live;
 }
 
 function installedVersion(proc: SquireProcess): string | null {
@@ -212,14 +408,23 @@ function abandonment(proc: SquireProcess, procRoot: string): Abandonment {
  * signals, no deletion. Exported for tests and for `squire doctor`.
  */
 export function listReapableServers(options: ReaperOptions = {}): ReapPlan {
-  const plan: ReapPlan = { candidates: [], systemd: [], skipped: [] };
+  const plan: ReapPlan = {
+    candidates: [],
+    orphans: [],
+    systemd: [],
+    skipped: [],
+  };
   if (process.platform !== 'linux') {
     return plan;
   }
 
   const procRoot = options.procRoot ?? '/proc';
+  const sessionsDir = options.sessionsDir ?? defaultSessionsDir();
   const selfPid = options.selfPid ?? process.pid;
   const selfPgid = options.selfPgid ?? readProcStat(selfPid, procRoot)?.pgid;
+  // Lazily computed: only a reparented server with a launched-by list needs
+  // the full /proc and session-registry scan.
+  let live: Set<string> | undefined;
 
   let servers: SquireProcess[];
   try {
@@ -260,31 +465,59 @@ export function listReapableServers(options: ReaperOptions = {}): ReapPlan {
       });
       continue;
     }
+
+    // A reparented server whose launching Claude session(s) are ALL gone has
+    // no client left to race, so it is an orphan at any version. This is the
+    // class the version-gated startup reaper cannot reach: the dead session's
+    // id survives in the server's environment long after its `claude` process
+    // is gone. The automatic startup path still leaves it to transport-guard;
+    // only `doctor --fix` passes includeOrphans.
+    const launchedBy = parseSessionIds(
+      readEnviron(server.pid, procRoot)?.[LAUNCHED_BY_ENV]
+    );
+    let orphan = false;
+    if (launchedBy.length > 0 && isReparented(server, procRoot)) {
+      live ??= liveSessionIds(procRoot, sessionsDir);
+      if (launchedBy.every((id) => !live.has(id))) {
+        orphan = true;
+        plan.orphans.push({ pid: server.pid, version, sessionIds: launchedBy });
+      }
+    }
+
     if (version === null) {
-      plan.skipped.push({
-        pid: server.pid,
-        version,
-        reason: 'version unknown',
-      });
+      if (!orphan) {
+        plan.skipped.push({
+          pid: server.pid,
+          version,
+          reason: 'version unknown',
+        });
+      }
       continue;
     }
     if (version === CURRENT_VERSION) {
-      plan.skipped.push({
-        pid: server.pid,
-        version,
-        reason: 'current version',
-      });
+      if (!orphan) {
+        plan.skipped.push({
+          pid: server.pid,
+          version,
+          reason: 'current version',
+        });
+      }
       continue;
     }
     if (!isOlderVersion(version)) {
-      plan.skipped.push({
-        pid: server.pid,
-        version,
-        reason: 'newer than current',
-      });
+      if (!orphan) {
+        plan.skipped.push({
+          pid: server.pid,
+          version,
+          reason: 'newer than current',
+        });
+      }
       continue;
     }
 
+    // Strictly older: the version-gated startup reaper may stop it. An
+    // older orphan is still reported in plan.orphans, but it also stays a
+    // candidate so today's startup path keeps reaping old versions.
     const verdict = abandonment(server, procRoot);
     if (!verdict.abandoned) {
       plan.skipped.push({ pid: server.pid, version, reason: verdict.reason });
@@ -388,7 +621,38 @@ export async function reapAbandonedServers(
       }
     }
 
+    // Only doctor --fix opts in. A dead-session orphan has no owning client,
+    // so stopping it at any version is safe; the startup path must not do it
+    // because transport-guard may still be racing that same process.
+    if (options.includeOrphans) {
+      for (const orphan of plan.orphans) {
+        const outcome = await terminate(orphan.pid, options);
+        if (!outcome) {
+          continue;
+        }
+        report.reaped.push({
+          pid: orphan.pid,
+          version: orphan.version,
+          signal: outcome,
+          orphan: true,
+        });
+        if (!options.quiet) {
+          const version = orphan.version ? ` v${orphan.version}` : '';
+          log.warn(
+            `reaped orphan pid ${orphan.pid}${version} ` +
+              `(owning Claude session is gone)`
+          );
+        }
+      }
+    }
+
+    // An older orphan can be both an orphan and a version candidate; when
+    // includeOrphans already stopped it, do not signal the same pid twice.
+    const orphanPids = new Set(plan.orphans.map((orphan) => orphan.pid));
     for (const candidate of plan.candidates) {
+      if (options.includeOrphans && orphanPids.has(candidate.pid)) {
+        continue;
+      }
       const outcome = await terminate(candidate.pid, options);
       if (!outcome) {
         continue;

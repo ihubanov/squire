@@ -52,9 +52,10 @@ A client can be given Squire twice (plugin plus a hand-written `.mcp.json` entry
 - On Linux, a new server refuses to start when an older Squire server is already in the same process group (`SQUIRE_ALLOW_MULTIPLE_SERVERS=1` overrides). It is a no-op on macOS/Windows.
 - On startup a new server also **reaps provably abandoned older-version servers** (`src/stale-reaper.ts`). It signals a server only when every one of these holds: its on-disk version is strictly older than the current one (a newer orphan is never reaped — an old server must not remove its replacement), its parent chain has no `claude` ancestor, the chain is readable and reaches init/systemd --user (reparented), it is not in the new server's process group, and its cgroup is not a systemd `.service`.
 - It deliberately leaves alone: a server a live `claude` session still owns (killing it would remove that session's tools mid-task); a **same-version** orphan (the transport guard owns that shutdown, and a race here could kill a client that is still attached); and any systemd-owned `appium-mcp-*`/`squire*` unit (systemd would restart it, so it prints the exact `systemctl --user disable --now ...` command instead). An unreadable `/proc` ancestry or cgroup also means "leave it".
+- A second, narrower class is an **orphan**: a server reparented to init/systemd whose `CLAUDE_CODE_LAUNCHED_BY_SESSION_IDS` names Claude session(s) that no longer have a live process (liveness comes from `/proc/<pid>/environ`, `claude --resume <id>`, or Claude's `~/.claude/sessions/<pid>.json` registry). No client exists to race, so `doctor --fix` may stop it at any version. The automatic startup reaper still leaves it to the transport guard.
 - `SQUIRE_NO_REAP=1` disables the startup reaper; `SQUIRE_ALLOW_MULTIPLE_SERVERS=1` disables both the duplicate guard and the reaper.
-- `squire doctor` lists every live server with its version, every npx install, and every systemd-owned backend with the disable command.
-- `squire doctor --fix` reaps abandoned stale servers and stops duplicate servers, keeping the oldest in each client session. It never stops a live session's server or a systemd unit; restart that client or retire the unit.
+- `squire doctor` lists every live server with its version, every orphan, every npx install, and every systemd-owned backend with the disable command.
+- `squire doctor --fix` reaps abandoned stale servers and dead-session orphans, and stops duplicate servers, keeping the oldest in each client session. It never stops a live session's server or a systemd unit; restart that client or retire the unit.
 
 ```sh
 npx @sniffski/squire@<pin> doctor
@@ -83,9 +84,11 @@ Why it spins: the client's end of the socketpair is closed, so the next write fa
 
 The rules that keep it fixed (`src/transport-guard.ts`, tested in `src/tests/transport-guard.test.ts`):
 
-- `stdout`/`stderr` carry an `'error'` listener that ends the process through the normal SIGTERM shutdown. An httpStream server swallows instead — it still serves over TCP, and a dead log sink must not take it down.
+- `stdout`/`stderr` carry an `'error'` listener that ends the process through the normal SIGTERM shutdown on `EPIPE`, `ECONNRESET`, `EBADF` and the destroyed/after-end stream codes. An httpStream server swallows instead — it still serves over TCP, and a dead log sink must not take it down.
 - The `uncaughtException`/`unhandledRejection` keep-alive handlers stay (they exist for Playwright/CDP throws), but they hand transport errors to that guard and never log them.
 - Client-gone detection covers stdin `'end'`, `'close'` and `'error'`, and is armed **before** `server.start()` — losing that race is how the orphaned server survived.
+
+A server built before this guard can still be running (PID 3926556 was 1.34.16). Because it ignored SIGTERM through the same dead stream, it needs `SIGKILL`; `squire doctor` flags it as an **orphan** and `squire doctor --fix` sends SIGTERM then SIGKILL.
 
 Do not "fix" this by patching a copy under `~/.claude-local/plugins/cache/`; it is a source change that ships through the release workflow like any other.
 
