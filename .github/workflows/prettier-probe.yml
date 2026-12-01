@@ -1,0 +1,14 @@
+name: Prettier probe (temporary)
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Show Prettier's expected formatting
+        run: |
+          npx --yes prettier@3.9.10 src/stale-reaper.ts > /tmp/formatted.ts
+          diff -u src/stale-reaper.ts /tmp/formatted.ts || true
