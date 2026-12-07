@@ -8,6 +8,7 @@
  * in its profile directory, which is where we find it.
  */
 import { readFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { refusedError } from './cdp-proxy.js';
@@ -29,6 +30,13 @@ export function profileDirs(): string[] {
     'BraveSoftware/Brave-Browser-Nightly',
     'microsoft-edge',
   ].map((d) => join(home, '.config', d));
+  // Snap Chromium keeps its profile under ~/snap/<name>/<rev>/.config.
+  const snap = [
+    'chromium',
+    'chromium/common/chromium',
+    'brave',
+    'brave/common/brave',
+  ].map((d) => join(home, 'snap', d));
   const mac = [
     'Google/Chrome',
     'Google/Chrome Beta',
@@ -36,7 +44,50 @@ export function profileDirs(): string[] {
     'BraveSoftware/Brave-Browser',
     'Microsoft Edge',
   ].map((d) => join(home, 'Library', 'Application Support', d));
-  return [...linux, ...mac];
+  return [...linux, ...snap, ...mac];
+}
+
+/**
+ * The endpoint of a browser already running with remote debugging, found by
+ * scanning the usual profile directories for a DevToolsActivePort whose port
+ * is actually listening. Lets `create_session(attach: "auto")` be one call
+ * instead of the caller hunting for the port file itself. Only the port is
+ * probed: /json/version does not answer in Chrome's toggle mode, so
+ * reachability by TCP is the test.
+ */
+export async function discoverCdpEndpoint(
+  dirs: string[] = profileDirs()
+): Promise<string | undefined> {
+  for (const dir of dirs) {
+    let text: string;
+    try {
+      text = await readFile(join(dir, 'DevToolsActivePort'), 'utf8');
+    } catch {
+      continue;
+    }
+    const port = text.trim().split('\n')[0]?.trim();
+    if (!port || !/^\d+$/.test(port)) {
+      continue;
+    }
+    if (await isListening(port)) {
+      return `http://127.0.0.1:${port}`;
+    }
+  }
+  return undefined;
+}
+
+function isListening(port: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: '127.0.0.1', port: Number(port) });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(1000);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
 }
 
 export async function resolveCdpEndpoint(

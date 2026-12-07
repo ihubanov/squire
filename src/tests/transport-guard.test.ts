@@ -20,6 +20,14 @@ describe('transport guard', () => {
     expect(isTransportError(epipe())).toBe(true);
     expect(
       isTransportError(
+        Object.assign(new Error('reset'), { code: 'ECONNRESET' })
+      )
+    ).toBe(true);
+    expect(
+      isTransportError(Object.assign(new Error('bad fd'), { code: 'EBADF' }))
+    ).toBe(true);
+    expect(
+      isTransportError(
         Object.assign(new Error('destroyed'), { code: 'ERR_STREAM_DESTROYED' })
       )
     ).toBe(true);

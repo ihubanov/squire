@@ -101,6 +101,63 @@ export class PlaywrightDriver {
     }));
   }
 
+  /**
+   * Every page target in the browser, straight from CDP, whether or not
+   * Playwright managed to initialise it.
+   *
+   * `context.pages()` is lossy in an attached browser: a tab Chrome has
+   * frozen accepts `Target.attachToTarget` but never answers the
+   * renderer-level init (`Runtime.enable` / `runIfWaitingForDebugger`), so
+   * connectOverCDP drops it and the tab vanishes from `pages()` entirely.
+   * `Target.getTargets` returns titles and URLs for those tabs without
+   * attaching, so listing from it is complete where `pages()` is not.
+   * Tabs Playwright did initialise keep their stable id (`page` set);
+   * the rest are listed with `page: undefined` and are not drivable.
+   */
+  async listTargets(): Promise<
+    {
+      id?: string;
+      title?: string;
+      url: string;
+      contextId?: string;
+      page?: Page;
+    }[]
+  > {
+    const session = await this.browser.newBrowserCDPSession();
+    try {
+      const { targetInfos } = (await session.send('Target.getTargets')) as {
+        targetInfos: {
+          type: string;
+          title?: string;
+          url: string;
+          browserContextId?: string;
+        }[];
+      };
+      const byUrl = new Map<string, Page[]>();
+      for (const p of this.context.pages()) {
+        const list = byUrl.get(p.url()) ?? [];
+        list.push(p);
+        byUrl.set(p.url(), list);
+      }
+      return targetInfos
+        .filter((t) => t.type === 'page')
+        .map((t) => {
+          // Claim a live handle only if a page with this URL is still
+          // unused, so two tabs on one URL keep distinct handles.
+          const page = byUrl.get(t.url)?.shift();
+          return {
+            id: page ? this.getTabId(page) : undefined,
+            title: t.title,
+            url: t.url,
+            contextId: t.browserContextId,
+            page,
+          };
+        });
+    } finally {
+      await session.detach().catch(() => {});
+    }
+  }
+
   // ── Frame access ────────────────────────────────────────────────
 
   /**
