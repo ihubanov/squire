@@ -345,7 +345,9 @@ export function listTabs(server: FastMCP): void {
           const isActive = entry.page === currentPage ? ' (active)' : '';
           // A target with no live handle never answers, so its title comes
           // from CDP metadata; a live one is awaited below under a bound.
-          const shown = entry.page ? '(loading)' : entry.title || '(not responding)';
+          const shown = entry.page
+            ? '(loading)'
+            : entry.title || '(not responding)';
           return `  ${index}. [${id}] ${shown} - ${entry.url}${isActive}`;
         });
         await Promise.all(
@@ -353,8 +355,13 @@ export function listTabs(server: FastMCP): void {
             if (!entry.page) {
               return;
             }
-            const title = await within<string | null>(entry.page.title(), 2000, null);
-            const shown = title === null ? '(not responding)' : title || '(no title)';
+            const title = await within<string | null>(
+              entry.page.title(),
+              2000,
+              null
+            );
+            const shown =
+              title === null ? '(not responding)' : title || '(no title)';
             tabInfo[index] = tabInfo[index]!.replace('(loading)', shown);
           })
         );
@@ -404,7 +411,8 @@ export function listTabs(server: FastMCP): void {
         const live = entries.filter((e) => e.page).length;
         const frozen = entries.length - live;
         const frozenNote = frozen
-          ? `\n${frozen} tab(s) are frozen by Chrome (shown "(not responding)"): they are listed from CDP but cannot be driven until Chrome revives them.`
+          ? `\n${frozen} tab(s) are frozen by Chrome (shown "(not responding)"): ` +
+            'they are listed from CDP but cannot be driven until Chrome revives them.'
           : '';
         // In attached mode the count is CDP's own (Target.getTargets), so this
         // number and the number of rows below cannot drift apart — that drift
@@ -419,8 +427,8 @@ export function listTabs(server: FastMCP): void {
               type: 'text',
               text:
                 `Open tabs (${entries.length}):${source}\n${listing}\n\n` +
-                `Pass a tab id (e.g. "${entries[0]?.id ?? '(uninitialised)'}") as the \`tab\` ` +
-                `argument to playwright_run_script to drive that tab directly, even in the background.${frozenNote}`,
+                `Pass a tab id (e.g. "${entries[0]?.id ?? '(uninitialised)'}") ` +
+                `as the \`tab\` argument to playwright_run_script to drive that tab directly, even in the background.${frozenNote}`,
             },
           ],
         };
