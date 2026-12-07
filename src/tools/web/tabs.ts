@@ -21,6 +21,18 @@ import {
   profileLabels,
 } from '../../user-profiles.js';
 
+/**
+ * What to tell the AI when it drives a browser with no session. The exact one
+ * line to fix it: attach:'auto' needs no port, no DevToolsActivePort hunting
+ * (that file is usually outside the workspace) and no /proc/<pid>/environ
+ * read (blocked by the credential guard).
+ */
+const NO_SESSION_FIX =
+  'No Playwright web session found. Create one with ' +
+  'create_session(platform="web", attach="auto") — it finds the browser you already ' +
+  'have open. If that says it found none, turn on ' +
+  'chrome://inspect/#remote-debugging ("Allow remote debugging for this browser instance").';
+
 export function newTab(server: FastMCP): void {
   const newTabSchema = z.object({
     url: z
@@ -306,35 +318,64 @@ export function listTabs(server: FastMCP): void {
     execute: async (): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       try {
-        const pages = driver.context.pages();
         const currentPage = driver.page;
 
-        const tabInfo = await Promise.all(
-          pages.map(async (page, index) => {
-            // A tab Chrome has frozen never answers; don't let it hang the list.
-            const title = await within<string | null>(page.title(), 2000, null);
-            const url = page.url();
-            const id = driver.getTabId(page);
-            const isActive = page === currentPage ? ' (active)' : '';
-            const shown =
-              title === null ? '(not responding)' : title || '(no title)';
-            return `  ${index}. [${id}] ${shown} - ${url}${isActive}`;
+        // In an attached browser, list from CDP targets, not page handles:
+        // a frozen tab gets dropped by connectOverCDP and would vanish.
+        const entries = driver.attachedToUserBrowser
+          ? await within(
+              driver.listTargets(),
+              5000,
+              [] as Awaited<ReturnType<typeof driver.listTargets>>
+            )
+          : driver.context.pages().map((page) => ({
+              id: driver.getTabId(page),
+              title: page.url() === 'about:blank' ? '' : undefined,
+              url: page.url(),
+              contextId: undefined as string | undefined,
+              page,
+            }));
+
+        const tabInfo = entries.map((entry, index) => {
+          const id = entry.id ?? '(uninitialised)';
+          const isActive = entry.page === currentPage ? ' (active)' : '';
+          // A target with no live handle never answers, so its title comes
+          // from CDP metadata; a live one is awaited below under a bound.
+          const shown = entry.page ? '(loading)' : entry.title || '(not responding)';
+          return `  ${index}. [${id}] ${shown} - ${entry.url}${isActive}`;
+        });
+        await Promise.all(
+          entries.map(async (entry, index) => {
+            if (!entry.page) {
+              return;
+            }
+            const title = await within<string | null>(entry.page.title(), 2000, null);
+            const shown = title === null ? '(not responding)' : title || '(no title)';
+            tabInfo[index] = tabInfo[index]!.replace('(loading)', shown);
           })
         );
 
         // Attached to the user's Chrome with several profiles open: group
         // the tabs by profile, since each profile has its own logins.
         let listing = tabInfo.join('\n');
-        if (driver.attachedToUserBrowser && pages.length > 1) {
+        if (driver.attachedToUserBrowser && entries.length > 1) {
+          // Prefer the context id from CDP: a frozen tab has no page handle
+          // to ask, but its profile still matters.
           const ids = await Promise.all(
-            pages.map((p) =>
-              within(pageProfileId(driver.context, p), 2000, undefined)
+            entries.map(
+              async (entry) =>
+                entry.contextId ??
+                (entry.page
+                  ? await within(
+                      pageProfileId(driver.context, entry.page),
+                      2000,
+                      undefined
+                    )
+                  : undefined)
             )
           );
           const labels = profileLabels(ids);
@@ -357,14 +398,29 @@ export function listTabs(server: FastMCP): void {
           }
         }
 
+        // A frozen tab is listed but has no handle, so it cannot be driven
+        // until Chrome revives it. Say so rather than letting a run_script
+        // on one look like an unknown id.
+        const live = entries.filter((e) => e.page).length;
+        const frozen = entries.length - live;
+        const frozenNote = frozen
+          ? `\n${frozen} tab(s) are frozen by Chrome (shown "(not responding)"): they are listed from CDP but cannot be driven until Chrome revives them.`
+          : '';
+        // In attached mode the count is CDP's own (Target.getTargets), so this
+        // number and the number of rows below cannot drift apart — that drift
+        // is what used to hide frozen tabs.
+        const source = driver.attachedToUserBrowser
+          ? ' (count from CDP; every page target is included)'
+          : '';
+
         return {
           content: [
             {
               type: 'text',
               text:
-                `Open tabs (${pages.length}):\n${listing}\n\n` +
-                `Pass a tab id (e.g. "${driver.getTabId(currentPage)}") as the \`tab\` ` +
-                `argument to playwright_run_script to drive that tab directly, even in the background.`,
+                `Open tabs (${entries.length}):${source}\n${listing}\n\n` +
+                `Pass a tab id (e.g. "${entries[0]?.id ?? '(uninitialised)'}") as the \`tab\` ` +
+                `argument to playwright_run_script to drive that tab directly, even in the background.${frozenNote}`,
             },
           ],
         };

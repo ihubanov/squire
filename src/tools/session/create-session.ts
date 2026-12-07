@@ -29,6 +29,7 @@ import {
   resolveCdpEndpoint,
   normalizeCdpEndpoint,
   assertAllowedCdpHost,
+  discoverCdpEndpoint,
   CONTROL_REVOKED_PREFIX,
   CHROME_REFUSED_PREFIX,
   explainAttachError,
@@ -105,6 +106,12 @@ export interface WebSessionOptions {
    * When given, a failed attach always throws.
    */
   cdpEndpoint?: string;
+  /**
+   * 'auto': find the user's running browser by scanning the usual profile
+   * directories for a live DevToolsActivePort instead of being told where
+   * it is. Implies a required attach, like cdpEndpoint.
+   */
+  attach?: 'auto';
   /**
    * Playwright channel for the browser binary, e.g. "chrome" for the
    * installed Google Chrome stable or "msedge" for Edge. Chromium only.
@@ -467,7 +474,20 @@ export async function openWebSession(opts: WebSessionOptions) {
   if (explicitEndpoint) {
     assertAllowedCdpHost(explicitEndpoint);
   }
-  const cdpEndpoint = explicitEndpoint ?? process.env.APPIUM_MCP_CDP_ENDPOINT;
+  // attach:'auto' — find the browser the user already has open instead of
+  // making the caller hunt for DevToolsActivePort (which is usually outside
+  // the workspace, and /proc/<pid>/environ is blocked by the credential
+  // guard). Discovery is skipped on an engine retry: that browser was just
+  // refused and must not be re-attempted.
+  const discovered =
+    !explicitEndpoint && opts.attach === 'auto' && !opts.skipCdpAttach
+      ? await discoverCdpEndpoint()
+      : undefined;
+  if (discovered) {
+    log.info(`attach:'auto' found a browser with remote debugging at ${discovered}`);
+  }
+  const cdpEndpoint =
+    explicitEndpoint ?? discovered ?? process.env.APPIUM_MCP_CDP_ENDPOINT;
   // Hard-fail mode (shared-display deployments, e.g. herdr-share):
   // when APPIUM_MCP_CDP_REQUIRED is set, a failed attach MUST throw
   // instead of silently falling back to a detached launch — a
@@ -476,10 +496,13 @@ export async function openWebSession(opts: WebSessionOptions) {
   // A caller that named its browser never wants a detached one instead.
   const cdpRequired =
     !!explicitEndpoint ||
+    opts.attach === 'auto' ||
     /^(1|true|yes)$/i.test((process.env.APPIUM_MCP_CDP_REQUIRED ?? '').trim());
   if (!opts.skipCdpAttach && cdpRequired && !cdpEndpoint) {
     throw new Error(
-      'APPIUM_MCP_CDP_REQUIRED is set but APPIUM_MCP_CDP_ENDPOINT is not — refusing to launch a detached browser.'
+      opts.attach === 'auto'
+        ? 'attach=\'auto\' found no browser with remote debugging. Turn it on at chrome://inspect/#remote-debugging (the "Allow remote debugging for this browser instance" toggle), or pass cdpEndpoint, or set APPIUM_MCP_CDP_ENDPOINT / APPIUM_MCP_CHROME_PROFILE_DIR.'
+        : 'APPIUM_MCP_CDP_REQUIRED is set but APPIUM_MCP_CDP_ENDPOINT is not — refusing to launch a detached browser.'
     );
   }
   let browser!: import('playwright').Browser;
@@ -1159,6 +1182,12 @@ export default function createSession(server: any): void {
         .describe(
           "For web platform only: the Chrome to attach to for this session, as http://host:port, host:port or a ws://…/devtools/browser/… URL. Overrides APPIUM_MCP_CDP_ENDPOINT. If the attach fails the call fails; it never opens a separate browser instead. Loopback hosts only unless the server's APPIUM_MCP_CDP_ALLOWED_HOSTS allows more."
         ),
+      attach: z
+        .literal('auto')
+        .optional()
+        .describe(
+          "For web platform only: with attach='auto', find the browser the user already has open by scanning the usual Chrome/Chromium/Brave/Edge profile directories (including snap) for a live DevToolsActivePort, instead of making the caller hunt for the port. Needs remote debugging switched on at chrome://inspect/#remote-debugging; the error says so when it is off. A failed attach still throws rather than opening a separate browser."
+        ),
       viewport: z
         .object({
           width: z.number().int().min(1).describe('Viewport width in pixels'),
@@ -1207,6 +1236,7 @@ export default function createSession(server: any): void {
             url: args.url,
             viewport: args.viewport,
             cdpEndpoint: args.cdpEndpoint,
+            attach: args.attach,
             userDataDir: args.userDataDir,
             channel: args.channel,
             executablePath: args.executablePath,
