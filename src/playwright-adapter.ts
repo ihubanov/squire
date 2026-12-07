@@ -115,7 +115,13 @@ export class PlaywrightDriver {
    * the rest are listed with `page: undefined` and are not drivable.
    */
   async listTargets(): Promise<
-    { id?: string; title?: string; url: string; contextId?: string; page?: Page }[]
+    {
+      id?: string;
+      title?: string;
+      url: string;
+      contextId?: string;
+      page?: Page;
+    }[]
   > {
     const session = await this.browser.newBrowserCDPSession();
     try {

@@ -484,7 +484,9 @@ export async function openWebSession(opts: WebSessionOptions) {
       ? await discoverCdpEndpoint()
       : undefined;
   if (discovered) {
-    log.info(`attach:'auto' found a browser with remote debugging at ${discovered}`);
+    log.info(
+      `attach:'auto' found a browser with remote debugging at ${discovered}`
+    );
   }
   const cdpEndpoint =
     explicitEndpoint ?? discovered ?? process.env.APPIUM_MCP_CDP_ENDPOINT;
