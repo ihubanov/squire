@@ -301,7 +301,7 @@ export function listTabs(server: FastMCP): void {
   server.addTool({
     name: 'playwright_list_tabs',
     description:
-      "List every tab currently open in the real browser window with index, URL, title, and which is the AI-active tab. With no web session open it attaches on demand to the browser the user already has open (the same attach create_session(platform:\"web\", attach:\"auto\") does), so this works as a first call. Use mcp__tabs__tabs_state instead when you can — it also reports user-focus and content previews, and doesn't require a session bootstrap.",
+      'List every tab currently open in the real browser window with index, URL, title, and which is the AI-active tab. With no web session open it attaches on demand to the browser the user already has open (the same attach create_session(platform:"web", attach:"auto") does), so this works as a first call. Use mcp__tabs__tabs_state instead when you can — it also reports user-focus and content previews, and doesn\'t require a session bootstrap.',
     parameters: z.object({}),
     annotations: {
       readOnlyHint: true,

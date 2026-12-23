@@ -12,7 +12,7 @@ export default function getUrl(server: FastMCP): void {
   server.addTool({
     name: 'playwright_get_url',
     description:
-      "Get the URL and title of the AI's currently active tab in the real browser. Useful after a navigation or a click that may have triggered a redirect. With no web session yet it attaches to the browser the user already has open (like create_session(platform:\"web\", attach:\"auto\")) instead of failing.",
+      'Get the URL and title of the AI\'s currently active tab in the real browser. Useful after a navigation or a click that may have triggered a redirect. With no web session yet it attaches to the browser the user already has open (like create_session(platform:"web", attach:"auto")) instead of failing.',
     parameters: z.object({}),
     annotations: {
       readOnlyHint: true,
