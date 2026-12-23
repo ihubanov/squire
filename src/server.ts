@@ -16,7 +16,15 @@ const server = new FastMCP({
   name: 'Squire',
   version: CURRENT_VERSION as `${number}.${number}.${number}`,
   instructions:
-    'Intelligent MCP server providing AI assistants with powerful tools and resources for Appium mobile automation and Playwright web browser automation',
+    'Squire drives the real browser and mobile devices the user is looking at. ' +
+    'A web tool call needs an active session first: create one with ' +
+    'create_session(platform:"web", attach:"auto") — it finds the Chromium the user already ' +
+    'has open (turn on chrome://inspect/#remote-debugging if it finds none). ' +
+    'playwright_list_tabs and playwright_get_url also attach on demand when no session exists. ' +
+    'For a multi-step flow (login, form, open-menu-then-click) use playwright_run_script once, ' +
+    'not a chain of playwright_evaluate calls; playwright_evaluate is for a single JS expression. ' +
+    'Wait for the user before acting on a tab you did not open, and never type secrets — hand those ' +
+    'back to the person. Aimed at Android/iOS apps too via the appium_* tools.',
 });
 
 // Run every tool's execute() inside its MCP connection's async context so

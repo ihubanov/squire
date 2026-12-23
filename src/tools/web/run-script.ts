@@ -11,7 +11,11 @@
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
 import { logActivity } from '../../activity-log.js';
@@ -148,9 +152,7 @@ export default function runScriptTool(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       // Resolve the step list: either resumed or freshly supplied.

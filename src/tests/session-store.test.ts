@@ -44,6 +44,7 @@ const {
   reapIdleSessions,
   dropDisconnectedSession,
   explainMissingSession,
+  NO_SESSION_FIX,
 } = await import('../session-store.js');
 
 const { AndroidUiautomator2Driver } =
@@ -570,11 +571,9 @@ describe('dropDisconnectedSession', () => {
       'connection cut',
       'Control revoked: the user took over.'
     );
-    expect(
-      explainMissingSession(
-        'No Playwright web session found. Create a session with platform="web" first.'
-      )
-    ).toBe('Control revoked: the user took over.');
+    expect(explainMissingSession(NO_SESSION_FIX)).toBe(
+      'Control revoked: the user took over.'
+    );
     expect(explainMissingSession('No driver found')).toBe(
       'Control revoked: the user took over.'
     );

@@ -6,7 +6,11 @@ import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
 import { logActivity } from '../../activity-log.js';
@@ -92,7 +96,7 @@ export default function evaluate(server: FastMCP): void {
   server.addTool({
     name: 'playwright_evaluate',
     description:
-      "Run a JavaScript expression in the AI's active tab and get the result back. Use this to scrape structured data from a page (`document.querySelectorAll(...).map(e => e.textContent)`), call a page's own JS API, fetch a JSON endpoint via `fetch(...)` from the page's origin (useful for SearXNG's /search?format=json), or check page state. The page is real and live — DOM, cookies, network are all what a human would see. Strings come back verbatim (newlines and all); long values are trimmed in the middle with an explicit marker, so nothing is cut silently. Pass saveTo to write the result straight to a 0600 file and keep it out of the response — the way to capture a secret shown once.",
+      "Run a JavaScript expression in the AI's active tab and get the result back. Use this to scrape structured data from a page (`document.querySelectorAll(...).map(e => e.textContent)`), call a page's own JS API, fetch a JSON endpoint via `fetch(...)` from the page's origin (useful for SearXNG's /search?format=json), or check page state. The page is real and live — DOM, cookies, network are all what a human would see. Strings come back verbatim (newlines and all); long values are trimmed in the middle with an explicit marker, so nothing is cut silently. Pass saveTo to write the result straight to a 0600 file and keep it out of the response — the way to capture a secret shown once. This is one JavaScript expression, not a flow: for a multi-step sequence (login, fill a form, open a menu then click) prefer playwright_run_script, which runs the steps in one call, survives navigations, and hands back a continuationId when a step fails.",
     parameters: evaluateSchema,
     annotations: {
       readOnlyHint: false,
@@ -104,9 +108,7 @@ export default function evaluate(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       assertNotProtected(driver.page.url(), 'evaluate JS in');

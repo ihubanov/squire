@@ -3,7 +3,11 @@
  */
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
 import { logActivity } from '../../activity-log.js';
@@ -35,9 +39,7 @@ export default function navigate(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       // Hard guard: never navigate the host's protected tab(s) (e.g. the

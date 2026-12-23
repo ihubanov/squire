@@ -3,7 +3,11 @@
  */
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { elementUUIDScheme } from '../../schema.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
@@ -43,9 +47,7 @@ export function type(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       assertNotProtected(driver.page.url(), 'type into');
@@ -112,9 +114,7 @@ export function pressKey(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       assertNotProtected(driver.page.url(), 'press key on');

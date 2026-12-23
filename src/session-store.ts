@@ -289,6 +289,18 @@ export function explainMissingSession(message: string): string | undefined {
   return droppedByConnection.get(currentConnectionId());
 }
 
+/**
+ * What to tell the AI when it drives a browser with no session. The exact one
+ * line to fix it: attach:'auto' needs no port, no DevToolsActivePort hunting
+ * (that file is usually outside the workspace) and no /proc/&lt;pid&gt;/environ
+ * read (blocked by the credential guard).
+ */
+export const NO_SESSION_FIX =
+  'No Playwright web session found. Create one with ' +
+  'create_session(platform="web", attach="auto") — it finds the browser you already ' +
+  'have open. If that says it found none, turn on ' +
+  'chrome://inspect/#remote-debugging ("Allow remote debugging for this browser instance").';
+
 export function getDriver(sessionId?: string): NullableDriverInstance {
   const id = sessionId ?? getActiveSessionId();
   if (!id) {

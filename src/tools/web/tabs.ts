@@ -3,11 +3,19 @@
  */
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
 import { writeAiActiveTab } from '../../ai-state.js';
 import { logActivity } from '../../activity-log.js';
+import {
+  autoAttachPlaywrightDriver,
+  noDriverError,
+} from '../../auto-attach.js';
 import type { PlaywrightDriver } from '../../playwright-adapter.js';
 import {
   takeUserEvents,
@@ -20,18 +28,6 @@ import {
   pageProfileId,
   profileLabels,
 } from '../../user-profiles.js';
-
-/**
- * What to tell the AI when it drives a browser with no session. The exact one
- * line to fix it: attach:'auto' needs no port, no DevToolsActivePort hunting
- * (that file is usually outside the workspace) and no /proc/<pid>/environ
- * read (blocked by the credential guard).
- */
-const NO_SESSION_FIX =
-  'No Playwright web session found. Create one with ' +
-  'create_session(platform="web", attach="auto") — it finds the browser you already ' +
-  'have open. If that says it found none, turn on ' +
-  'chrome://inspect/#remote-debugging ("Allow remote debugging for this browser instance").';
 
 export function newTab(server: FastMCP): void {
   const newTabSchema = z.object({
@@ -74,9 +70,7 @@ export function newTab(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       try {
@@ -255,9 +249,7 @@ export function switchTab(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       try {
@@ -309,16 +301,17 @@ export function listTabs(server: FastMCP): void {
   server.addTool({
     name: 'playwright_list_tabs',
     description:
-      "List every tab currently open in the real browser window with index, URL, title, and which is the AI-active tab. Use mcp__tabs__tabs_state instead when you can — it also reports user-focus and content previews, and doesn't require a session bootstrap.",
+      "List every tab currently open in the real browser window with index, URL, title, and which is the AI-active tab. With no web session open it attaches on demand to the browser the user already has open (the same attach create_session(platform:\"web\", attach:\"auto\") does), so this works as a first call. Use mcp__tabs__tabs_state instead when you can — it also reports user-focus and content previews, and doesn't require a session bootstrap.",
     parameters: z.object({}),
     annotations: {
       readOnlyHint: true,
       openWorldHint: false,
     },
     execute: async (): Promise<ContentResult> => {
-      const driver = getDriver();
-      if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(NO_SESSION_FIX);
+      const attached = await autoAttachPlaywrightDriver();
+      const driver = attached.driver;
+      if (!driver) {
+        throw noDriverError(attached.why);
       }
 
       try {
@@ -428,7 +421,8 @@ export function listTabs(server: FastMCP): void {
               text:
                 `Open tabs (${entries.length}):${source}\n${listing}\n\n` +
                 `Pass a tab id (e.g. "${entries[0]?.id ?? '(uninitialised)'}") ` +
-                `as the \`tab\` argument to playwright_run_script to drive that tab directly, even in the background.${frozenNote}`,
+                `as the \`tab\` argument to playwright_run_script to drive that tab directly, even in the background.${frozenNote}` +
+                `${attached.note ? `\n\n${attached.note}` : ''}`,
             },
           ],
         };
@@ -473,9 +467,7 @@ export function closeTab(server: FastMCP): void {
     ): Promise<ContentResult> => {
       const driver = getDriver();
       if (!driver || !isPlaywrightDriverSession(driver)) {
-        throw new Error(
-          'No Playwright web session found. Create a session with platform="web" first.'
-        );
+        throw new Error(NO_SESSION_FIX);
       }
 
       try {

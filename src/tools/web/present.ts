@@ -14,7 +14,11 @@
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { logActivity } from '../../activity-log.js';
 import { Tour, type PresentStep } from '../../presenter.js';
@@ -167,9 +171,7 @@ export default function present(server: FastMCP): void {
         }
         const driver = getDriver();
         if (!driver || !isPlaywrightDriverSession(driver)) {
-          throw new Error(
-            'No Playwright web session found. Create a session with platform="web" and headless=false first.'
-          );
+          throw new Error(NO_SESSION_FIX);
         }
         let page = driver.page;
         if (args.tab) {

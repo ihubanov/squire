@@ -10,7 +10,11 @@
  */
 import type { ContentResult, FastMCP } from 'fastmcp';
 import { z } from 'zod';
-import { getDriver, isPlaywrightDriverSession } from '../../session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from '../../session-store.js';
 import { elementUUIDScheme } from '../../schema.js';
 import { assertNotProtected } from '../../protected-urls.js';
 import { assertNotUserFocused } from '../../focus-guard.js';
@@ -479,9 +483,7 @@ function pointOnArc(cx: number, cy: number, radius: number, angleDeg: number) {
 function requireDriver() {
   const driver = getDriver();
   if (!driver || !isPlaywrightDriverSession(driver)) {
-    throw new Error(
-      'No Playwright web session found. Create a session with platform="web" first.'
-    );
+    throw new Error(NO_SESSION_FIX);
   }
   return driver;
 }
