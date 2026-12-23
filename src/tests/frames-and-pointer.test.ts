@@ -33,6 +33,7 @@ await jest.unstable_mockModule('../focus-guard', () => ({
 
 let current: unknown = null;
 await jest.unstable_mockModule('../session-store', () => ({
+  NO_SESSION_FIX: 'No Playwright web session found.',
   getDriver: () => current,
   isPlaywrightDriverSession: () => true,
 }));

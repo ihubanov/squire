@@ -16,7 +16,6 @@
 import type { PlaywrightDriver } from './playwright-adapter.js';
 import { getDriver, isPlaywrightDriverSession } from './session-store.js';
 import { currentConnectionId } from './connection-context.js';
-import { openWebSession } from './tools/session/create-session.js';
 
 /**
  * The active Playwright driver for the calling connection, or undefined.
@@ -72,7 +71,8 @@ export async function autoAttachPlaywrightDriver(): Promise<AutoAttachResult> {
   const key = currentConnectionId();
   let attempt = pending.get(key);
   if (!attempt) {
-    attempt = openWebSession({ attach: 'auto' })
+    attempt = import('./tools/session/create-session.js')
+      .then(({ openWebSession }) => openWebSession({ attach: 'auto' }))
       .then((session) => {
         const driver = session.driver;
         if (!isPlaywrightDriverSession(driver)) {
