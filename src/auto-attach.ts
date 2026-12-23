@@ -14,8 +14,26 @@
  * looking at.
  */
 import type { PlaywrightDriver } from './playwright-adapter.js';
-import { getDriver, isPlaywrightDriverSession } from './session-store.js';
+import {
+  NO_SESSION_FIX,
+  getDriver,
+  isPlaywrightDriverSession,
+} from './session-store.js';
 import { currentConnectionId } from './connection-context.js';
+
+/**
+ * Whether auto-attach is disabled on this transport.
+ *
+ * httpStream is a shared server: every client's tool calls run in one process.
+ * Auto-attaching to "the browser the user already has open" there would hand
+ * any client's list_tabs the operator's own Chrome, and on a stateless server
+ * the next request could not even reuse the session that was created. Auto-
+ * attach is for the single-client transports (stdio: the Claude plugin, Codex)
+ * only; shared httpStream gets the NO_SESSION_FIX error instead.
+ */
+export function autoAttachDisabled(): boolean {
+  return process.argv.includes('--httpStream');
+}
 
 /**
  * The active Playwright driver for the calling connection, or undefined.
@@ -36,6 +54,8 @@ export interface AutoAttachResult {
   note: string;
   /** Why no browser could be attached, when driver is undefined. */
   why?: string;
+  /** Explicit error message to throw instead of the generic "why" text. */
+  fix?: string;
 }
 
 /**
@@ -55,6 +75,14 @@ export async function autoAttachPlaywrightDriver(): Promise<AutoAttachResult> {
   const existing = activePlaywrightDriver();
   if (existing) {
     return { driver: existing, created: false, note: '' };
+  }
+  // A shared httpStream server must not attach to the user's already-open
+  // browser: any client's call would land on the operator's own Chrome, and on
+  // a stateless server the created session cannot even be reused by the next
+  // request. Only the single-client transports (stdio: the Claude plugin,
+  // Codex) auto-attach; shared httpStream gets the explicit no-session fix.
+  if (autoAttachDisabled()) {
+    return { created: false, note: '', fix: NO_SESSION_FIX };
   }
   // A non-web session (Android/iOS) is active: attaching a browser would
   // silently repoint the caller's active session at a browser it did not ask
@@ -108,12 +136,13 @@ export async function autoAttachPlaywrightDriver(): Promise<AutoAttachResult> {
 }
 
 /** The error a read-only web tool throws when it still has no browser. */
-export function noDriverError(why: string | undefined): Error {
+export function noDriverError(why: string | undefined, fix?: string): Error {
   return new Error(
-    why
-      ? `No web session was open, and attaching to the user's browser failed: ${why}`
-      : 'No web session was open, and no browser with remote debugging was found. ' +
+    fix ??
+      (why
+        ? `No web session was open, and attaching to the user's browser failed: ${why}`
+        : 'No web session was open, and no browser with remote debugging was found. ' +
           'Turn on chrome://inspect/#remote-debugging ("Allow remote debugging for this browser instance") and retry, ' +
-          'or call create_session(platform="web", attach="auto").'
+          'or call create_session(platform="web", attach="auto").')
   );
 }

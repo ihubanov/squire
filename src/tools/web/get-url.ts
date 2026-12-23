@@ -22,7 +22,7 @@ export default function getUrl(server: FastMCP): void {
       const attached = await autoAttachPlaywrightDriver();
       const driver = attached.driver;
       if (!driver) {
-        throw noDriverError(attached.why);
+        throw noDriverError(attached.why, attached.fix);
       }
 
       try {
